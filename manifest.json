@@ -116,6 +116,31 @@
           "sha256": "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6"
         }
       }
+    },
+    "fastconformer2": {
+      "version": 1,
+      "release": "model-fastconformer2-v1",
+      "sizeMb": 132,
+      "minApp": 0,
+      "files": {
+        "model.int8.onnx": {
+          "size": 131652488,
+          "sha256": "ccb68d0da58815f97ada52caefb2f0d3e152f0d49e9a28b026a7afcb80cae09d"
+        },
+        "tokens.txt": {
+          "size": 13883,
+          "sha256": "b6d21b3555fb3fc7a89942d677e80ce4f6274896b72544671510a9c10f2d62a3"
+        },
+        "LICENSE": {
+          "size": 5852,
+          "sha256": "8ee6366f4b3ccb70dd2e9265d8a02505b402c088065a72b2251e1b89e8476b34"
+        },
+        "silero_vad.onnx": {
+          "size": 643854,
+          "sha256": "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6"
+        }
+      },
+      "notes": "Quran CTC 2: Quran CTC trained further by Quran Companion on ordinary voices and recitation mistakes (Quran Companion 1.5.3+). NPL-1.1."
     }
   }
 }
