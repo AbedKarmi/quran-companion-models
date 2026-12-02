@@ -14,6 +14,18 @@ publish a new release tag and bump `QuranModel.version` / `baseUrl` in the app.
 
 Check the license of the upstream model before publishing, and credit Tarteel.
 
+## Quran CTC 2 (release `model-fastconformer2-v1`)
+
+The Quran CTC recognizer (`model-fastconformer-v1`, Muno459/fastconformer-quran) trained further by
+Quran Companion on ordinary phone recitations (tarteel-ai/tlog, CC-BY-4.0), on recitation mistakes
+with exact labels (a word left out, a restart, a look-alike word, a jump into a similar ayah) and on
+the prayer phrases. On reciters it never heard, it catches more mistakes with fewer false counts
+(the release notes have the numbers). The recommended Quran model since Quran Companion 1.5.3; the
+original stays selectable. The same `tokens.txt` and `LICENSE` as `model-fastconformer-v1`, listed in
+`manifest.json` (a newer version is offered to phones through the manifest). Licence: **Quran-Lab
+No-Profit License 1.1**, as a Derivative of the base model (free, non-commercial only, the same
+licence for anything derived from it). Training tools: `tool/train/` of the app repository.
+
 ## Arabic tafsir books (release `tafsir-books-qc`)
 
 Downloaded on demand by Quran Companion (the tafsir library). Listed with their size and SHA-256 in `tafsir-books.json`; the app checks the SHA-256 before installing.
