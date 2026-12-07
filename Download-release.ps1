@@ -29,10 +29,30 @@ foreach ($command in @('gh', 'curl.exe')) {
 }
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
+# Runs gh api, trying again when GitHub or the network fails for a moment (HTTP 5xx, 429, no answer).
+# The caller checks $LASTEXITCODE; after a failure the output includes gh's error message.
+function Invoke-GitHubApi([string[]]$Arguments) {
+    $ErrorActionPreference = 'Continue'
+    for ($attempt = 1; ; $attempt++) {
+        # gh writes UTF-8; a terminal with another encoding would garble the Arabic release notes.
+        $encoding = [Console]::OutputEncoding
+        try {
+            [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+            $output = & gh api --hostname github.com @Arguments 2>&1
+        } finally { [Console]::OutputEncoding = $encoding }
+        if ($LASTEXITCODE -eq 0) { return $output | Where-Object { $_ -isnot [Management.Automation.ErrorRecord] } }
+        $message = ($output | Where-Object { $_ -is [Management.Automation.ErrorRecord] }) -join ' '
+        if ($attempt -ge 4 -or $message -match '\(HTTP 4(?!29)\d\d\)') { return $message }
+        $delay = 5 * $attempt
+        Write-Host "$message. Trying again in $delay seconds ($attempt of 3)" -ForegroundColor Yellow
+        Start-Sleep -Seconds $delay
+    }
+}
+
 function Get-Pages([string]$Endpoint, [string]$Property) {
     for ($page = 1; ; $page++) {
-        $raw = & gh api --hostname github.com "${Endpoint}?per_page=100&page=$page"
-        if ($LASTEXITCODE -ne 0) { throw "GitHub API failed: $Endpoint (page $page)" }
+        $raw = Invoke-GitHubApi "${Endpoint}?per_page=100&page=$page"
+        if ($LASTEXITCODE -ne 0) { throw "GitHub API failed: $Endpoint (page $page): $raw" }
         $data = ($raw -join [Environment]::NewLine) | ConvertFrom-Json
         $items = @($data | Where-Object { $null -ne $_ })
         if ($Property) { $items = @($data.$Property | Where-Object { $null -ne $_ }) }
@@ -43,9 +63,8 @@ function Get-Pages([string]$Endpoint, [string]$Property) {
 
 function Get-Commit([string]$Ref, [switch]$AllowMissing) {
     $escapedRef = [Uri]::EscapeDataString($Ref)
-    # Capture gh's HTTP error so only a missing draft tag triggers the branch fallback.
-    $ErrorActionPreference = 'Continue'
-    $response = & gh api --hostname github.com -H 'Accept: application/vnd.github.sha' "repos/$repo/commits/$escapedRef" 2>&1
+    # The response holds gh's HTTP error, so only a missing draft tag triggers the branch fallback.
+    $response = Invoke-GitHubApi '-H', 'Accept: application/vnd.github.sha', "repos/$repo/commits/$escapedRef"
     $sha = ($response -join '').Trim()
     if ($AllowMissing -and $LASTEXITCODE -ne 0 -and $sha -match '\(HTTP 404\)') { return }
     if ($LASTEXITCODE -ne 0 -or $sha -notmatch '^[0-9a-f]{40}$') {
