@@ -141,6 +141,31 @@
         }
       },
       "notes": "Quran CTC 2: Quran CTC trained further by Quran Companion on ordinary voices and recitation mistakes (Quran Companion 1.5.3+). NPL-1.1."
+    },
+    "asrsmall": {
+      "version": 1,
+      "release": "model-asr-small-v1",
+      "sizeMb": 37,
+      "minApp": 0,
+      "files": {
+        "model.int8.onnx": {
+          "size": 36081762,
+          "sha256": "88f9df290d57b8890275d79187b77515aeeb12626a42bc76cbd0f8bfcaff00f0"
+        },
+        "tokens.txt": {
+          "size": 180,
+          "sha256": "75b53814499cee84a07c7b7a318524d30bcaf84273c0f8b28a04176023e8c74f"
+        },
+        "LICENSE": {
+          "size": 1062,
+          "sha256": "3a9d79091d3c680c22dfa9af3dc8dfa12e62f6f9eb94bad36361393453a5583c"
+        },
+        "silero_vad.onnx": {
+          "size": 643854,
+          "sha256": "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6"
+        }
+      },
+      "notes": "Quran follow-along: Abdou/quran-asr-small (MIT), for weak phones; the app alerts no mistakes with it (Quran Companion 1.6.3+)."
     }
   }
 }
