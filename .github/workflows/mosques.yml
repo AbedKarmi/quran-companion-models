@@ -1,0 +1,46 @@
+# Rebuilds Quran Companion's mosque files (Nearby mosques) from OpenStreetMap every week and
+# publishes them (scripts/build_mosques.py). Phones look for newer files about once a week.
+# A build that fails, or holds clearly fewer mosques, changes nothing for the phones; GitHub
+# emails the owner about the failed run.
+name: mosques
+
+on:
+  schedule:
+    - cron: '41 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency: mosques
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Build and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/build_mosques.py --work "$RUNNER_TEMP/mosques" --publish
+      # The commit also keeps the schedules on: GitHub stops them after 60 days without one.
+      - name: Record the build
+        run: |
+          python - <<'PY'
+          import glob, json, os
+          path = glob.glob(os.environ['RUNNER_TEMP'] + '/mosques/*/files/index.json')[0]
+          index = json.load(open(path, encoding='utf-8'))
+          record = {k: index[k] for k in ('build', 'mosques')} | {'files': len(index['tiles'])}
+          open('mosques-build.json', 'w').write(json.dumps(record, indent=2) + '\n')
+          PY
+          git config user.name 'mosques bot'
+          git config user.email 'actions@users.noreply.github.com'
+          git add mosques-build.json
+          git diff --cached --quiet && exit 0
+          git commit -m 'Mosque files rebuilt from OpenStreetMap (scripts/build_mosques.py)'
+          git pull --rebase
+          git push
