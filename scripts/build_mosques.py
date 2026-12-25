@@ -3,6 +3,12 @@
 
     python -X utf8 scripts/build_mosques.py --work DIR            # download, pack, check
     python -X utf8 scripts/build_mosques.py --work DIR --publish  # the same, then the releases
+    python -X utf8 scripts/build_mosques.py --work DIR --places [--publish]   # the town names
+
+The mosques come from OpenStreetMap's Overpass servers, in one query a week. The names of the towns
+around them (1.6 million, and they hardly change) come from `places.jsonl.gz` of the release
+`mosque-places`, made now and then with --places on a PC from the QLever server, which refuses
+GitHub's machines.
 
 Weekly: .github/workflows/mosques.yml. Each build is a release of its own, `mosques-<date>`; the
 app reads `index.json` of `mosques-latest`, which names the build in use. The index changes last,
@@ -35,6 +41,9 @@ SERVER = 'https://qlever.dev/api/osm-planet'
 AGENT = 'mosque-files/1.0 (+https://github.com/AbedKarmi/quran-companion-models)'
 GH_REPO = 'AbedKarmi/quran-companion-models'
 LATEST = 'mosques-latest'
+PLACES = 'mosque-places'
+OVERPASS = ['https://overpass-api.de/api/interpreter',
+            'https://overpass.private.coffee/api/interpreter']
 DOWNLOAD = f'https://github.com/{GH_REPO}/releases/download/'
 KEEP_BUILDS = 3
 # Fewer mosques than this (296,891 on 2026-12-25), or than 98% of the build in use: the server's
@@ -44,7 +53,6 @@ DEGREES, MARGIN_KM = 5, 30.0
 
 PREFIX = ('PREFIX osmkey: <https://www.openstreetmap.org/wiki/Key:>\n'
           'PREFIX geo: <http://www.opengis.net/ont/geosparql#>\n')
-MOSQUE = '?s osmkey:amenity "place_of_worship" ; osmkey:religion "muslim"'
 # The tags OverpassClient.element reads (lib/mosques/overpass.dart).
 TAGS = ['name', 'name:ar', 'name:en', 'denomination', 'addr:street', 'addr:place',
         'addr:housenumber', 'addr:city', 'addr:village', 'addr:town', 'addr:suburb',
@@ -64,18 +72,8 @@ def log(*a):
 
 
 def fetch(job):
-    """One query's answer in a file (kept: a second run the same day does not ask again)."""
-    for wait in (30, 120, 300, None):
-        try:
-            return fetch_once(*job)
-        except OSError as e:
-            if wait is None:
-                raise
-            log(f'  {job[0].name}: {e}; again in {wait} s')
-            time.sleep(wait)
-
-
-def fetch_once(path, query):
+    """One QLever answer in a file (kept: a second run the same day does not ask again)."""
+    path, query = job
     if path.exists():
         return
     req = urllib.request.Request(
@@ -130,10 +128,7 @@ def download(raw):
     raw.mkdir(parents=True, exist_ok=True)
     kinds = ' '.join(f'"{k}"' for k in KINDS)
     node = 'a <https://www.openstreetmap.org/node>'
-    jobs = [(raw / 'pos.tsv', f'SELECT ?s ?w WHERE {{ {MOSQUE} ; geo:hasGeometry/geo:asWKT ?w }}')]
-    jobs += [(raw / f'tag-{t.replace(":", "_")}.tsv',
-              f'SELECT ?s ?v WHERE {{ {MOSQUE} ; {KEY % t} ?v }}') for t in TAGS]
-    jobs += [(raw / f'place-{k}.tsv',
+    jobs= [(raw / f'place-{k}.tsv',
               f'SELECT ?s ?n ?w WHERE {{ ?s osmkey:place "{k}" ; osmkey:name ?n ; {node} ; '
               f'geo:hasGeometry/geo:asWKT ?w }}') for k in KINDS]
     jobs += [(raw / f'place-name_{l}.tsv',
@@ -147,46 +142,91 @@ def download(raw):
         list(pool.map(fetch, jobs))
 
 
-def collect(raw, out):
-    """The mosques, and the named places near them, as Overpass elements: one per line."""
-    mosques = {}
-    for s, w in rows(raw / 'pos.tsv'):
-        at = centre(w)
-        if at:
-            mosques[osm_id(s)] = (at, {'religion': 'muslim'})
-    if len(mosques) < MIN_MOSQUES:
-        sys.exit(f'only {len(mosques)} mosques: the answer is not whole; delete {raw} and retry')
-    for t in TAGS:
-        for s, v in rows(raw / f'tag-{t.replace(":", "_")}.tsv'):
-            m = mosques.get(osm_id(s))
-            if m:
-                m[1].setdefault(t, text(v))
+def mosques(work):
+    """Every mosque of OpenStreetMap, as Overpass elements: one per line (kept for the day)."""
+    out = work / 'mosques.jsonl'
+    if out.exists():
+        return
+    query = ('[out:json][timeout:600][maxsize:1610612736];'
+             'nwr["amenity"="place_of_worship"]["religion"="muslim"];out center tags;')
+    # A busy server is given time: an hour and a half in all.
+    for wait in (120, 600, 1800, 2700, None):
+        for server in OVERPASS:
+            try:
+                req = urllib.request.Request(
+                    server, data=urllib.parse.urlencode({'data': query}).encode(),
+                    headers={'User-Agent': AGENT, 'Accept-Encoding': 'gzip'})
+                with urllib.request.urlopen(req, timeout=660) as r:
+                    b = r.read()
+                    if r.headers.get('Content-Encoding') == 'gzip':
+                        b = gzip.decompress(b)
+                j = json.loads(b)
+                if 'error' in j.get('remark', '').lower():
+                    raise ValueError(j['remark'])
+                n = 0
+                lines = []
+                for e in j['elements']:
+                    at = e.get('center', e)
+                    if 'lat' not in at:
+                        continue
+                    tags = {k: v for k, v in e['tags'].items() if k in TAGS or k == 'religion'}
+                    lines.append(json.dumps({'type': e['type'], 'id': e['id'], 'lat': at['lat'],
+                                             'lon': at['lon'], 'tags': tags}, ensure_ascii=False))
+                    n += 1
+                if n < MIN_MOSQUES:
+                    raise ValueError(f'only {n} mosques')
+                out.write_text('\n'.join(lines) + '\n', encoding='utf-8', newline='\n')
+                log(f'{n:,} mosques, as of {j["osm3s"]["timestamp_osm_base"]}, from {server}')
+                return
+            except (OSError, ValueError, KeyError) as e:
+                log(f'  {server}: {e}')
+        if wait is None:
+            sys.exit('no Overpass server gave the mosques')
+        time.sleep(wait)
+
+
+def places(work):
+    """The named places within about 10 km of a mosque, as elements: places.jsonl.gz."""
+    raw = work / 'raw'
+    download(raw)
     near = set()
-    for (lat, lon), _ in mosques.values():
-        # 10 km in cells: one north or south, more east or west towards the poles.
-        w = math.ceil(0.1 / max(0.05, math.cos(math.radians(lat))) / CELL)
-        y, x = cell(lat, lon)
-        near.update((y + dy, x + dx) for dy in (-1, 0, 1) for dx in range(-w, w + 1))
-    places = {}
+    with open(work / 'mosques.jsonl', encoding='utf-8') as f:
+        for line in f:
+            e = json.loads(line)
+            # One cell north or south, more east or west towards the poles. Two more all round,
+            # for the mosques still to come.
+            w = math.ceil(0.1 / max(0.05, math.cos(math.radians(e['lat']))) / CELL)
+            y, x = cell(e['lat'], e['lon'])
+            near.update((y + dy, x + dx) for dy in range(-3, 4) for dx in range(-w - 2, w + 3))
+    found = {}
     for k in KINDS:
         for s, n, w in rows(raw / f'place-{k}.tsv'):
             at = centre(w)
             if at and cell(*at) in near:
-                places[osm_id(s)] = (at, {'place': k, 'name': text(n)})
+                found[osm_id(s)] = (at, {'place': k, 'name': text(n)})
     for name, tag in (('name_ar', 'name:ar'), ('name_en', 'name:en'), ('amenity', 'amenity')):
         for s, v in rows(raw / f'place-{name}.tsv'):
-            p = places.get(osm_id(s))
+            p = found.get(osm_id(s))
             if p:
                 p[1].setdefault(tag, text(v))
-    with open(out, 'w', encoding='utf-8', newline='\n') as f:
-        for things in (mosques, places):
-            for i in sorted(things):
-                (lat, lon), tags = things[i]
-                kind, num = i.split('/')
-                f.write(json.dumps({'type': kind, 'id': int(num), 'lat': lat, 'lon': lon,
-                                    'tags': tags}, ensure_ascii=False) + '\n')
-    log(f'{len(mosques):,} mosques, {len(places):,} places near them')
-    return len(mosques)
+    with gzip.GzipFile(work / 'places.jsonl.gz', 'wb', 9, mtime=0) as f:
+        for i in sorted(found):
+            (lat, lon), tags = found[i]
+            kind, num = i.split('/')
+            f.write((json.dumps({'type': kind, 'id': int(num), 'lat': lat, 'lon': lon,
+                                 'tags': tags}, ensure_ascii=False) + '\n').encode())
+    log(f'{len(found):,} places, {(work / "places.jsonl.gz").stat().st_size / 1e6:.1f} MB')
+
+
+def collect(work):
+    """The mosques, then the places, in one file: what pack reads (and the app's pack_test)."""
+    gz = work / 'places.jsonl.gz'
+    if not gz.exists():
+        gz.write_bytes(download_from(PLACES)(gz.name))
+    with open(work / 'elements.jsonl', 'wb') as f:
+        f.write((work / 'mosques.jsonl').read_bytes())
+        with gzip.open(gz) as p:
+            shutil.copyfileobj(p, f)
 
 
 # --- One mosque, as the app makes it from a live search (OverpassClient.element, attachPlaces in
@@ -305,15 +345,15 @@ def pack(work, date):
     if out.exists():
         shutil.rmtree(out)
     out.mkdir(parents=True)
-    mosques, places = {}, {}
+    by_cell, places = {}, {}
     count = 0
     with open(work / 'elements.jsonl', encoding='utf-8') as f:
         for line in f:
             e = json.loads(line)
             at, t = (e['lat'], e['lon']), e['tags']
-            if t.get('religion') == 'muslim':
+            if t.get('religion', '').lower() == 'muslim':
                 count += 1
-                mosques.setdefault(cell(*at), []).append(mosque(f"{e['type']}/{e['id']}", at, t))
+                by_cell.setdefault(cell(*at), []).append(mosque(f"{e['type']}/{e['id']}", at, t))
             elif t.get('place') in KINDS and first(t, 'name') and not first(t, 'amenity'):
                 three = tuple(first(t, k) for k in ('name', 'name:ar', 'name:en'))
                 places.setdefault(cell(*at), []).append({
@@ -322,7 +362,7 @@ def pack(work, date):
                     'town': t['place'] in ('city', 'town', 'village'),
                     'hebrew': bool(HEBREW.search(three[0]))})
     tiles = {}
-    for (y, x), group in mosques.items():
+    for (y, x), group in by_cell.items():
         wide = math.ceil(0.1 / max(0.05, math.cos(math.radians(y * CELL))) / CELL)
         near = [p for dy in (-1, 0, 1) for dx in range(-wide, wide + 1)
                 for p in places.get((y + dy, x + dx), ())]
@@ -439,13 +479,22 @@ def publish(work):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--work', type=Path, required=True)
+    ap.add_argument('--places', action='store_true', help='make the town names instead')
     ap.add_argument('--publish', action='store_true')
     args = ap.parse_args()
     today = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
     work = args.work.resolve() / today
-    log('asking', SERVER)
-    download(work / 'raw')
-    collect(work / 'raw', work / 'elements.jsonl')
+    work.mkdir(parents=True, exist_ok=True)
+    mosques(work)
+    if args.places:
+        places(work)
+        if args.publish:
+            if not gh('release', 'view', PLACES, ok=True):
+                gh('release', 'create', PLACES, '--latest=false', '--title',
+                   'Town names around the mosques, for the mosque files', '--notes', NOTES)
+            gh('release', 'upload', PLACES, '--clobber', str(work / 'places.jsonl.gz'))
+        return
+    collect(work)
     pack(work, today)
     check(work, lambda name: (work / 'files' / name).read_bytes())
     if args.publish:
