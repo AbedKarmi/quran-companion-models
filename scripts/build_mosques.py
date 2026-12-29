@@ -29,6 +29,7 @@ import json
 import math
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -147,22 +148,40 @@ def mosques(work):
     out = work / 'mosques.jsonl'
     if out.exists():
         return
-    query = ('[out:json][timeout:600][maxsize:1610612736];'
-             'nwr["amenity"="place_of_worship"]["religion"="muslim"];out center tags;')
-    # A busy server is given time: an hour and a half in all.
-    for wait in (120, 600, 1800, 2700, None):
+    if not hasattr(signal, 'SIGALRM'):
+        return fetch_mosques(out)
+
+    def expired(*_):
+        raise SystemExit('Overpass download exceeded 40 minutes. Keeping existing files.')
+
+    previous = signal.signal(signal.SIGALRM, expired)
+    try:
+        signal.alarm(40 * 60)
+        fetch_mosques(out)
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+def fetch_mosques(out):
+    # Leave time in the 60-minute job for packing, uploading and checking every tile.
+    # Busy servers may reject a large resource reservation before executing the query.
+    for seconds, mib, wait in ((600, 1536, 120), (300, 512, 300), (300, 512, None)):
+        query = (f'[out:json][timeout:{seconds}][maxsize:{mib * 1024**2}];'
+                 'nwr["amenity"="place_of_worship"]["religion"="muslim"];out center tags;')
+        log(f'Overpass request limits: {seconds}s, {mib} MiB')
         for server in OVERPASS:
             try:
                 req = urllib.request.Request(
                     server, data=urllib.parse.urlencode({'data': query}).encode(),
                     headers={'User-Agent': AGENT, 'Accept-Encoding': 'gzip'})
-                with urllib.request.urlopen(req, timeout=660) as r:
+                with urllib.request.urlopen(req, timeout=seconds + 60) as r:
                     b = r.read()
                     if r.headers.get('Content-Encoding') == 'gzip':
                         b = gzip.decompress(b)
                 j = json.loads(b)
-                if 'error' in j.get('remark', '').lower():
-                    raise ValueError(j['remark'])
+                if j.get('remark'):
+                    raise ValueError(f"Overpass remark: {j['remark']}")
                 n = 0
                 lines = []
                 for e in j['elements']:
@@ -175,13 +194,17 @@ def mosques(work):
                     n += 1
                 if n < MIN_MOSQUES:
                     raise ValueError(f'only {n} mosques')
-                out.write_text('\n'.join(lines) + '\n', encoding='utf-8', newline='\n')
-                log(f'{n:,} mosques, as of {j["osm3s"]["timestamp_osm_base"]}, from {server}')
+                stamp = j['osm3s']['timestamp_osm_base']
+                part = out.with_suffix('.part')
+                part.write_text('\n'.join(lines) + '\n', encoding='utf-8', newline='\n')
+                part.replace(out)
+                log(f'{n:,} mosques, as of {stamp}, from {server}')
                 return
             except (OSError, ValueError, KeyError) as e:
                 log(f'  {server}: {e}')
         if wait is None:
             sys.exit('no Overpass server gave the mosques')
+        log(f'Retrying in {wait}s')
         time.sleep(wait)
 
 
